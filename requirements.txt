@@ -1,0 +1,7 @@
+ddgs==9.16.1
+dnspython==2.8.0
+httpx==0.28.1
+pycrtsh==0.3.17
+python-whois==0.9.6
+PyYAML==6.0.3
+requests==2.34.2
