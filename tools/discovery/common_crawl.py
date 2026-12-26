@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import requests
 import config
 
-from tools.ddgs_crawl import is_excluded_domain, load_rules
+from ddgs_crawl import is_excluded_domain, load_rules
 
 
 def load_existing(path: str) -> Dict[str, Any]:

@@ -1,4 +1,7 @@
 # Crab-ill
+
+![Banner](./crab-ill_banner.png)
+
 Crab-ill or Crawl Web Illegal is a Python pipeline that discovers and inspects potentially illegal or restricted websites in Indonesia, including judol and online gambling, adult content, illegal online lending, and phishing or scam sites. It builds its search targets from rules in `search_rules.yaml`.
 
 ## How It Works

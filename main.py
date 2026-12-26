@@ -8,14 +8,14 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Deque, Dict, List, Set
 
 import config
-from tools.common_crawl import discover_common_crawl_from_rules
-from tools.ddgs_crawl import extract_domain, run_ddgs_from_rules
-from tools.dnsx import scan_dnsx
-from tools.httpx_probe import run_httpx_probes
-from tools.passiveScanCrtsh import scan_crtsh
-from tools.passiveScanRdap import scan_rdap
-from tools.passiveScanWhois import scan_whois
-from tools.url_scan import discover_urlscan_from_rules
+from tools.discovery.common_crawl import discover_common_crawl_from_rules
+from tools.discovery.ddgs_crawl import extract_domain, run_ddgs_from_rules
+from tools.recon.dnsx import scan_dnsx
+from tools.probe.httpx_probe import run_httpx_probes
+from tools.recon.passive_scan_crtsh import scan_crtsh
+from tools.recon.passive_scan_rdap import scan_rdap
+from tools.recon.passive_scan_whois import scan_whois
+from tools.discovery.url_scan import discover_urlscan_from_rules
 
 # Two-part Indonesian second-level domains to preserve when extracting root domains
 ID_SLDS = {"co", "my", "ac", "or", "go", "web", "sch", "net", "biz", "desa", "mil", "ponpes"}
