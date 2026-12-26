@@ -7,7 +7,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Deque, Dict, List, Set
 
-import config
+import config, tomllib
 from tools.discovery.common_crawl import discover_common_crawl_from_rules
 from tools.discovery.ddgs_crawl import extract_domain, run_ddgs_from_rules
 from tools.recon.dnsx import scan_dnsx
@@ -142,10 +142,22 @@ def main() -> None:
     """Run passive discovery, passive enrichment, and active httpx probing on live domains."""
     os.makedirs(config.JSON_DIR, exist_ok=True)
 
+    # Open config files
+    with open("config.toml", "rb") as f:
+        cfg = tomllib.load(f)
+
     # 1. Run all three passive discovery sources (each saves its own JSON)
     ddgs_data = run_ddgs_from_rules()
     urlscan_domains = discover_urlscan_from_rules()
-    cc_domains = discover_common_crawl_from_rules()
+    cc_domains = discover_common_crawl_from_rules(
+        rules_file=cfg["FILES"]["RULES_FILE"],
+        output_file=cfg["FILES"]["OUTPUT_FILE"],
+        limit=cfg["CC"]["CC_LIMIT"],
+        delay=cfg["CC"]["CC_DELAY"],
+        retries=cfg["CC"].get("CC_RETRIES", 3),
+        collinfo_url=cfg["CC"].get("COLLINFO_URL", "https://index.commoncrawl.org/collinfo.json"),
+        headers=cfg.get("HTTP", {}).get("HEADERS"),
+    )
 
     # 2. Load previous scans and merge unique domains from DDGS, urlscan.io, and Common Crawl
     all_results: List[Dict[str, Any]] = load_existing_scans(config.SCAN_OUTPUT_FILE)
