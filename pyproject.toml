@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crab-ill"
+version = "0.1.0"
+description = "Passive domain discovery and reconnaissance pipeline"
+requires-python = ">=3.11"
+dependencies = [
+    "requests",
+    "pyyaml",
+    "ddgs",
+    "httpx",
+    "dnspython",
+    "python-whois",
+    "rich",          # for your ui.py progress bars & tables
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
+# Creates the `crab-ill` command calling main() in src/crab_ill/cli.py
+[project.scripts]
+crab-ill = "crab_ill.cli:main"
+
+# Tells setuptools your package lives under src/crab_ill/
+[tool.setuptools.packages.find]
+where = ["src"]
