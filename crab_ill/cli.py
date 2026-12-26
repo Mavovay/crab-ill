@@ -1,6 +1,7 @@
+"""CLI for crab-il"""
+
 import getopt
 import sys
-
 
 USAGE = (
     "Usage: python main.py "

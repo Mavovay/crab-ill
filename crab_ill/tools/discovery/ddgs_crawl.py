@@ -4,12 +4,12 @@ import json
 import os
 import re
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import yaml
-import config
 from ddgs import DDGS
+
 
 def extract_domain(url: str) -> str:
     """Extract a normalized lowercase hostname from a URL string.
@@ -22,9 +22,8 @@ def extract_domain(url: str) -> str:
     """
     parsed = urlparse(url)
     host = parsed.netloc or parsed.path.split("/")[0]
-    host = host.split(":")[0].strip().lower()
-    host.removeprefix('www')
-    return host
+    host = host.split(":", 1)[0].strip().lower()
+    return host.removeprefix("www.")
 
 
 def is_excluded_domain(domain: str, exclude_domains: List[str]) -> bool:
@@ -91,87 +90,103 @@ def load_existing_results(path: str) -> Dict[str, str]:
 
 
 def run_ddgs_from_rules(
-    rules_file: str = config.RULES_FILE,
-    output_file: str = config.DDGS_OUTPUT_FILE,
-    max_results: int = config.DDGS_MAX_RESULTS,
-    delay: float = config.DDGS_DELAY,
-    timelimit: str = config.DDGS_TIMELIMIT,
+    rules_file: str,
+    output_file: str,
+    max_results: int = 20,
+    max_pages: int = 10,
+    delay: float = 2.0,
+    timeout: int = 15,
+    timelimit: Optional[str] = None,
+    region: str = "id-id",
+    safesearch: str = "off",
+    backend: str = "auto",
+    verbose: bool = False,
 ) -> Dict[str, str]:
     """Run DuckDuckGo searches from YAML rules and merge results into JSON.
 
     Args:
-        rules_file: Path to the YAML configuration file.
-        output_file: Destination JSON path inside the JSON directory.
-        max_results: Maximum results requested per query.
+        rules_file: Path to the YAML rules file.
+        output_file: Destination JSON path for discovered URLs.
+        max_results: Maximum results requested per query page.
+        max_pages: Maximum number of result pages to pull per query.
         delay: Seconds to sleep between consecutive queries.
-        timelimit: Search recency filter ('d', 'w', 'm', 'y').
+        timeout: HTTP timeout passed to the DDGS client.
+        timelimit: Optional recency filter ('d', 'w', 'm', 'y').
+        region: Search region code (e.g., 'id-id').
+        safesearch: SafeSearch mode ('on', 'moderate', 'off').
+        backend: DDGS backend selector.
+        verbose: Print per-query failure details when True.
 
     Returns:
         Merged dictionary mapping discovered URLs to snippets.
     """
-    # Ensure output directory exists before reading/writing
     os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
     results_map: Dict[str, str] = load_existing_results(output_file)
     initial_count = len(results_map)
 
-    ddgs = DDGS(config.DDGS_TIMEOUT)
+    ddgs = DDGS(timeout=timeout)
     first_query = True
     rules = load_rules(rules_file)
 
-    for category, cfg in rules.items():
-        queries = cfg.get("queries", [])
-        raw_patterns = cfg.get("patterns", [])
-        exclude_domains = cfg.get("exclude_domains", [])
-        negative_keywords = cfg.get("negative_keywords", [])
+    try:
+        for category, cfg in rules.items():
+            queries = cfg.get("queries", [])
+            raw_patterns = cfg.get("patterns", [])
+            exclude_domains = cfg.get("exclude_domains", [])
+            negative_keywords = cfg.get("negative_keywords", [])
 
-        # Pre-compile regex patterns once per category
-        compiled_patterns = [re.compile(p, re.IGNORECASE) for p in raw_patterns]
+            # Pre-compile regex patterns once per category
+            compiled_patterns = [re.compile(p, re.IGNORECASE) for p in raw_patterns]
 
-        for query in queries:
-            for page in range(1, config.DDGS_PAGE + 1):
-                if not first_query:
-                    time.sleep(delay)
-                first_query = False
+            for query in queries:
+                for page in range(1, max_pages + 1):
+                    if not first_query:
+                        time.sleep(delay)
+                    first_query = False
 
-                try:
-                    res = ddgs.text(
-                        query,
-                        max_results=max_results,
-                        page=page,
-                        region=config.DDGS_REGION,
-                        safesearch=config.DDGS_SAFESEARCH,
-                        timelimit=timelimit,
-                        backend=config.DDGS_BACKEND,
-                    )
-                except Exception as exc:
-                    print(f"[DDGS:{category}] query {query!r} (page {page}) failed: {exc}")
-                    break
+                    try:
+                        res = ddgs.text(
+                            query,
+                            max_results=max_results,
+                            page=page,
+                            region=region,
+                            safesearch=safesearch,
+                            timelimit=timelimit,
+                            backend=backend,
+                        )
+                    except Exception as exc:
+                        if verbose:
+                            print(f"[DDGS:{category}] query {query!r} (page {page}) failed: {exc}")
+                        break
 
-                if not res:
-                    break
+                    if not res:
+                        break
 
-                for item in res:
-                    url = (item.get("href") or "").strip()
-                    title = (item.get("title") or "").strip()
-                    snippet = (item.get("body") or "").strip()
-                    if not url:
-                        continue
+                    for item in res:
+                        url = (item.get("href") or "").strip()
+                        title = (item.get("title") or "").strip()
+                        snippet = (item.get("body") or "").strip()
+                        if not url:
+                            continue
 
-                    domain = extract_domain(url)
-                    if not domain or is_excluded_domain(domain, exclude_domains):
-                        continue
+                        domain = extract_domain(url)
+                        if not domain or is_excluded_domain(domain, exclude_domains):
+                            continue
 
-                    haystack = f"{title} {url} {snippet}"
-                    if has_negative_keyword(haystack, negative_keywords):
-                        continue
+                        haystack = f"{title} {url} {snippet}"
+                        if has_negative_keyword(haystack, negative_keywords):
+                            continue
 
-                    if compiled_patterns and not any(p.search(haystack) for p in compiled_patterns):
-                        continue
+                        if compiled_patterns and not any(p.search(haystack) for p in compiled_patterns):
+                            continue
 
-                    if url not in results_map:
-                        results_map[url] = snippet
-    with open(output_file, "w", encoding="utf-8") as f:
-        json.dump(results_map, f, indent=2, ensure_ascii=False)
+                        if url not in results_map:
+                            results_map[url] = snippet
+    finally:
+        # Always persist partial progress even if interrupted by Ctrl+C
+        with open(output_file, "w", encoding="utf-8") as f:
+            json.dump(results_map, f, indent=2, ensure_ascii=False)
 
-    print(f"[DDGS] Total URLs: {len(results_map)} (added {len(results_map) - initial_count} new)")
+    added = len(results_map) - initial_count
+    print(f"[DDGS] Total URLs: {len(results_map)} (added {added} new)")
     return results_map
