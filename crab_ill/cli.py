@@ -17,6 +17,7 @@ def parse_args():
         "limit": None,
         "output": None,
         "verbose": False,
+        "check_deep_paths": False,   # enabled by -a/--active-scan
     }
 
     try:
@@ -56,6 +57,9 @@ def parse_args():
             config["output"] = a
         elif o in ("-v", "--verbose"):
             config["verbose"] = True
+        elif o in ("-a", "--active-scan"):
+            config["mode"] = "active"
+            config["check_deep_paths"] = True
         else:
             assert False, f"unhandled option: {o}"
 
