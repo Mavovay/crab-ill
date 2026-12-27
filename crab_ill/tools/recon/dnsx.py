@@ -1,66 +1,75 @@
-"""Passive public DNS record enumerator (A, AAAA, NS, MX, TXT, CNAME)."""
+"""Passive public DNS record enumerator over DNS-over-HTTPS (A, AAAA, NS, MX, TXT, CNAME)."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-import dns.exception
-import dns.resolver
+import httpx
 
-RECORD_TYPES = ("A", "AAAA", "NS", "MX", "TXT", "CNAME")
+DOH_URL = "https://cloudflare-dns.com/dns-query"
+RECORD_TYPES: Dict[str, int] = {
+    "A": 1,
+    "AAAA": 28,
+    "NS": 2,
+    "MX": 15,
+    "TXT": 16,
+    "CNAME": 5,
+}
 
 
-def _query_record(resolver: dns.resolver.Resolver, domain: str, rtype: str) -> List[str]:
-    """Query a single DNS record type and return normalized unique values.
+def _query_doh(
+    client: httpx.Client,
+    domain: str,
+    rtype: str,
+    expected_type: int,
+) -> List[str]:
+    """Query Cloudflare DNS-over-HTTPS JSON API for a single record type.
 
     Args:
-        resolver: Configured dnspython Resolver instance.
+        client: Reusable httpx.Client session.
         domain: Target domain name.
-        rtype: DNS record type to query.
+        rtype: DNS record type name (e.g., 'A', 'NS', 'TXT').
+        expected_type: Numeric DNS type code used to filter Answer records.
 
     Returns:
-        Sorted list of record strings, or an empty list if unavailable.
+        Sorted list of matching record strings, or an empty list if unavailable.
     """
     try:
-        answers = resolver.resolve(domain, rtype)
-        values: List[str] = []
-        for rdata in answers:
-            text = rdata.to_text().strip().strip('"').rstrip(".")
-            if text:
-                values.append(text)
-        return sorted(set(values))
-    except (
-        dns.resolver.NoAnswer,
-        dns.resolver.NXDOMAIN,
-        dns.resolver.NoNameservers,
-        dns.exception.Timeout,
-        dns.resolver.LifetimeTimeout,
-    ):
+        resp = client.get(
+            DOH_URL,
+            params={"name": domain, "type": rtype},
+            headers={"accept": "application/dns-json"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        return sorted({
+            ans["data"].strip().strip('"').rstrip(".")
+            for ans in data.get("Answer", [])
+            if ans.get("type") == expected_type and ans.get("data")
+        })
+    except (httpx.HTTPError, ValueError):
         return []
 
 
 def scan_dnsx(
     domain: str,
     timeout: float = 5.0,
-    resolvers: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Enumerate public DNS records for a single domain.
+    """Enumerate public DNS records for a single domain over DoH.
 
     Args:
         domain: Root domain name to query.
-        timeout: Per-query DNS timeout in seconds.
-        resolvers: Optional list of custom DNS resolver IPs.
+        timeout: Per-request HTTP timeout in seconds.
 
     Returns:
         Normalized dictionary with active flag, flattened IP list, and records.
     """
-    resolver = dns.resolver.Resolver()
-    resolver.timeout = timeout
-    resolver.lifetime = timeout
-
-    if resolvers:
-        resolver.nameservers = resolvers
-
     try:
-        records = {rtype: _query_record(resolver, domain, rtype) for rtype in RECORD_TYPES}
+        with httpx.Client(timeout=timeout) as client:
+            records = {
+                rtype: _query_doh(client, domain, rtype, type_code)
+                for rtype, type_code in RECORD_TYPES.items()
+            }
+
         # Flat IP list ready for downstream enrichment (e.g., Shodan InternetDB)
         ips = sorted(set(records["A"] + records["AAAA"]))
         is_active = bool(ips or records["CNAME"])

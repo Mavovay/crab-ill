@@ -5,7 +5,6 @@ import sys
 
 USAGE = (
     "Usage: python main.py "
-    "[-p|--passive-scan] [-a|--active-scan] [-g|--global-scan] "
     "[-n|--number-page N] [-l|--limit N] [-o|--output FILE] [-v|--verbose] [-h|--help]"
 )
 
@@ -23,12 +22,9 @@ def parse_args():
     try:
         opts, args = getopt.getopt(
             sys.argv[1:],
-            "hpagn:l:o:v",
+            "hn:l:o:v",
             [
                 "help",
-                "passive-scan",
-                "active-scan",
-                "global-scan",
                 "number-page=",
                 "limit=",
                 "output=",
@@ -43,12 +39,6 @@ def parse_args():
         if o in ("-h", "--help"):
             print(USAGE)
             sys.exit(0)
-        elif o in ("-p", "--passive-scan"):
-            config["mode"] = "passive"
-        elif o in ("-a", "--active-scan"):
-            config["mode"] = "active"
-        elif o in ("-g", "--global-scan"):
-            config["mode"] = "global"
         elif o in ("-n", "--number-page"):
             config["number_page"] = int(a)
         elif o in ("-l", "--limit"):
