@@ -7,7 +7,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 
 import requests
 
-from tools.ddgs_crawl import is_excluded_domain, load_rules
+from .ddgs_crawl import is_excluded_domain, load_rules
 
 
 def load_existing(path: str) -> Dict[str, Any]:

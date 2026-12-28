@@ -5,20 +5,20 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
-import ui
-from classifier import classify_text, load_compiled_rules
-from domain import extract_root_domain, is_excluded_domain
-from models import CandidateDomain, ScanRecord
-from storage import append_jsonl, load_seen_domains
-from tools.common_crawl import discover_common_crawl_from_rules  # adjust path if needed
-from tools.ddgs_crawl import run_ddgs_from_rules
-from tools.recon.asn import scan_asn_from_ips
-from tools.recon.dnsx import scan_dnsx
-from tools.recon.internetdb_shodan import scan_internetdb_ips  # adjust name if needed
-from tools.recon.passive_scan_crtsh import scan_crtsh
-from tools.recon.passive_scan_rdap import scan_rdap
-from tools.recon.passive_scan_whois import scan_whois
-from tools.url_scan import discover_urlscan_from_rules
+from . import ui
+from .classifier import classify_text, load_compiled_rules
+from .domain import extract_root_domain, is_excluded_domain
+from .models import CandidateDomain, ScanRecord
+from .storage import append_jsonl, load_seen_domains
+from .tools.discovery.common_crawl import discover_common_crawl_from_rules  # adjust path if needed
+from .tools.discovery.ddgs_crawl import run_ddgs_from_rules
+from .tools.recon.asn import scan_asn_from_ips
+from .tools.recon.dnsx import scan_dnsx
+from .tools.recon.internetdb_shodan import scan_internetdb_ips  # adjust name if needed
+from .tools.recon.passive_scan_crtsh import scan_crtsh
+from .tools.recon.passive_scan_rdap import scan_rdap
+from .tools.recon.passive_scan_whois import scan_whois
+from .tools.discovery.url_scan import discover_urlscan_from_rules
 
 
 def _safe_call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Dict[str, Any]:
@@ -132,7 +132,10 @@ def run_pipeline(
     )
     ui.discovery_line("urlscan.io", len(urlscan_domains))
 
-    cc_domains = discover_common_crawl_from_rules()  # adjust args if needed
+    cc_domains = discover_common_crawl_from_rules(
+        rules_file=rules_file,
+        output_file=cfg["FILES"]["CC_OUTPUT_FILE"],
+    )  # adjust args if needed
     ui.discovery_line("commoncrawl", len(cc_domains))
 
     # Merge, normalize, and deduplicate against already-saved JSONL records

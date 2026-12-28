@@ -4,9 +4,8 @@ import os
 import tomllib
 from typing import Any, Dict
 
-from cli import parse_args
-from pipeline import run_pipeline
-
+from crab_ill.cli import parse_args
+from crab_ill.pipeline import run_pipeline
 
 def load_config(path: str) -> Dict[str, Any]:
     """Load runtime configuration from TOML, falling back to safe defaults if missing."""
@@ -16,6 +15,7 @@ def load_config(path: str) -> Dict[str, Any]:
             "OUTPUT_FILE": "output/results.jsonl",
             "DDGS_OUTPUT_FILE": "output/ddgs_raw.json",
             "URLSCAN_OUTPUT_FILE": "output/urlscan_raw.json",
+            "CC_OUTPUT_FILE": "output/commoncrawl_raw.json",
         },
         "SCAN": {
             "WORKERS": 3,

@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Pattern
 
 import yaml
 
-from models import ClassificationResult
+from .models import ClassificationResult
 
 
 @dataclass
