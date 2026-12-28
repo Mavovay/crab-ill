@@ -1,6 +1,6 @@
 # Crab-ill
 
-[./crab-ill_banner.png]
+![Banner][./crab-ill_banner.png]
 
 Crab-ill (*Crawl Web Illegal*) is a 100% passive Python OSINT pipeline that discovers, enriches, and classifies potentially illegal or restricted websites in Indonesia—including *judol* (online gambling), adult content, illegal online lending (*pinjol*), pirated streaming, and phishing/scam sites. Search targets and scoring rules live in `search_rules.yaml`.
 
