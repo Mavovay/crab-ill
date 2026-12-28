@@ -3,7 +3,7 @@
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Deque, Dict, List, Optional, Set
+from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
 import ui
 from classifier import classify_text, load_compiled_rules
@@ -29,10 +29,41 @@ def _safe_call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Dict[str, A
         return {"ok": False, "error": str(exc)}
 
 
+def _enrich_ips(
+    ips: List[str],
+    asn_cache: Dict[str, Dict[str, Any]],
+    idb_cache: Dict[str, Dict[str, Any]],
+    timeout: int = 15,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Run ASN and Shodan InternetDB lookups only for uncached IPs returned by dnsx."""
+    unique_ips = sorted({ip.strip() for ip in ips if ip and ip.strip()})
+    if not unique_ips:
+        return [], []
+
+    missing_asn = [ip for ip in unique_ips if ip not in asn_cache]
+    if missing_asn:
+        for row in scan_asn_from_ips(missing_asn, timeout=float(timeout)):
+            if row.get("ip"):
+                asn_cache[row["ip"]] = row
+
+    missing_idb = [ip for ip in unique_ips if ip not in idb_cache]
+    if missing_idb:
+        for row in scan_internetdb_ips(missing_idb, delay=0.5, timeout=timeout):
+            if row.get("ip"):
+                idb_cache[row["ip"]] = row
+
+    return (
+        [asn_cache[ip] for ip in unique_ips if ip in asn_cache],
+        [idb_cache[ip] for ip in unique_ips if ip in idb_cache],
+    )
+
+
 def _inspect_domain(
     domain: str,
     workers: int,
     timeout: int,
+    asn_cache: Dict[str, Dict[str, Any]],
+    idb_cache: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Any]:
     """Run dnsx first, then IP-dependent lookups (ASN + InternetDB) and passive WHOIS/RDAP/crt.sh."""
     dnsx_res = _safe_call(scan_dnsx, domain, timeout=float(timeout))
@@ -42,16 +73,17 @@ def _inspect_domain(
         crtsh_future = pool.submit(_safe_call, scan_crtsh, domain)
         rdap_future = pool.submit(_safe_call, scan_rdap, domain, timeout=timeout)
         whois_future = pool.submit(_safe_call, scan_whois, domain)
-        asn_future = pool.submit(scan_asn_from_ips, ips, float(timeout)) if ips else None
-        idb_future = pool.submit(scan_internetdb_ips, ips, 0.5, timeout) if ips else None
+        ip_future = pool.submit(_enrich_ips, ips, asn_cache, idb_cache, timeout) if ips else None
+
+        asn_res, idb_res = ip_future.result() if ip_future else ([], [])
 
         return {
             "dnsx": dnsx_res,
             "crtsh": crtsh_future.result(),
             "rdap": rdap_future.result(),
             "whois": whois_future.result(),
-            "asn": asn_future.result() if asn_future else [],
-            "internetdb": idb_future.result() if idb_future else [],
+            "asn": asn_res,
+            "internetdb": idb_res,
         }
 
 
@@ -103,7 +135,7 @@ def run_pipeline(
     cc_domains = discover_common_crawl_from_rules()  # adjust args if needed
     ui.discovery_line("commoncrawl", len(cc_domains))
 
-    # Merge, normalize, deduplicate against already-saved JSONL records
+    # Merge, normalize, and deduplicate against already-saved JSONL records
     seen = load_seen_domains(output_file)
     queued: Set[str] = set(seen)
     queue: Deque[CandidateDomain] = deque()
@@ -145,6 +177,8 @@ def run_pipeline(
     error_count = 0
     max_pivots = int(scan_cfg["MAX_PIVOTS_PER_SEED"])
     delay = float(scan_cfg["DOMAIN_DELAY"])
+    asn_cache: Dict[str, Dict[str, Any]] = {}
+    idb_cache: Dict[str, Dict[str, Any]] = {}
 
     with ui.make_progress() as progress:
         task = progress.add_task("starting...", total=len(queue))
@@ -157,6 +191,8 @@ def run_pipeline(
                 domain=candidate.domain,
                 workers=int(scan_cfg["WORKERS"]),
                 timeout=int(scan_cfg["TIMEOUT"]),
+                asn_cache=asn_cache,
+                idb_cache=idb_cache,
             )
 
             # Classify before saving to JSONL
