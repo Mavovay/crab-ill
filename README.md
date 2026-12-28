@@ -46,17 +46,20 @@ flowchart TD
 
 ## Tech Stack & Dependencies
 
-* **Python 3.11+** (uses stdlib `tomllib` to load `config.toml`).
-* **Python packages** (pinned in `requirements.txt`):
-* `ddgs` — DuckDuckGo discovery
-* `duckdb` — offline SQL querying and CSV export from `.jsonl`
-* `httpx` — Cloudflare DoH, Team Cymru, and RIPEstat HTTP calls
-* `pycrtsh` — `crt.sh` certificate lookups
-* `python-whois` — WHOIS lookups
-* `PyYAML` — `search_rules.yaml` parsing
-* `requests` — urlscan.io, Common Crawl, RDAP, and Shodan InternetDB calls
-* `rich` — terminal UI, spinner, progress bar, and summary table
+- **Python 3.11+** (uses stdlib `tomllib` to load `config.toml`).
+- **External binaries:** None required. `dnsx.py` queries Cloudflare DoH directly (no `dnspython` or ProjectDiscovery `dnsx` binary required).
+- **API keys:** None required for the core passive flow.
 
+| Package | Purpose |
+| --- | --- |
+| `ddgs` | DuckDuckGo discovery |
+| `duckdb` | Offline SQL querying and CSV export from `.jsonl` |
+| `httpx` | Cloudflare DoH, Team Cymru, and RIPEstat HTTP calls |
+| `pycrtsh` | `crt.sh` certificate lookups |
+| `python-whois` | WHOIS lookups |
+| `PyYAML` | `search_rules.yaml` parsing |
+| `requests` | urlscan.io, Common Crawl, RDAP, and Shodan InternetDB calls |
+| `rich` | Terminal UI, spinner, progress bar, and summary table |
 
 * **External binaries:** None required. `dnsx.py` queries Cloudflare DoH directly (no `dnspython` or ProjectDiscovery `dnsx` binary required).
 * **API keys:** None required for the core passive flow.
@@ -259,5 +262,3 @@ Keep `.env` files and raw scan outputs out of version control (`output/`, `*.jso
 ## License
 
 This project is licensed under the MIT License — see the [LICENSE](https://www.google.com/search?q=LICENSE) file for details.
-
-```
