@@ -1,68 +1,98 @@
 # Crab-ill
 
-![Banner](./crab-ill_banner.png)
+[./crab-ill_banner.png]
 
-Crab-ill or Crawl Web Illegal is a Python pipeline that discovers and inspects potentially illegal or restricted websites in Indonesia, including judol and online gambling, adult content, illegal online lending, and phishing or scam sites. It builds its search targets from rules in `search_rules.yaml`.
+Crab-ill (*Crawl Web Illegal*) is a 100% passive Python OSINT pipeline that discovers, enriches, and classifies potentially illegal or restricted websites in Indonesia—including *judol* (online gambling), adult content, illegal online lending (*pinjol*), pirated streaming, and phishing/scam sites. Search targets and scoring rules live in `search_rules.yaml`.
+
+It makes **no direct HTTP requests to discovered target domains** and requires **no API keys** for the core passive flow.
 
 ## How It Works
 
-`main.py` runs five stages.
+```mermaid
+flowchart TD
+    A["main.py (config.toml + cli.py)"] --> B["pipeline.py"]
+    B --> C["Discovery: ddgs, urlscan.io, Common Crawl"]
+    C --> D["Normalize & Dedupe (domain.py + storage.py)"]
+    D --> E["DNS over DoH (dnsx.py)"]
+    E --> F["IP Enrichment: ASN + Shodan InternetDB"]
+    D --> G["Passive Recon: crt.sh, RDAP, WHOIS"]
+    F --> H["Classify & Score (classifier.py)"]
+    G --> H
+    H --> I["Append JSONL (storage.py)"]
+    I --> J["DuckDB Analysis / CSV (duckdb_report.py)"]
 
-1. **Passive discovery.** Three sources run before any domain is scanned.
-   - DuckDuckGo through the `ddgs` package (`tools/ddgs_crawl.py`). It searches every query in every category across 10 pages, requests 50 results per query, uses the `id-id` region, a one-week time limit, and the `duckduckgo,bing,brave` backends. It writes `JSON/ddgs_res.json` as a URL-to-snippet map.
-   - urlscan.io through its public search API (`tools/url_scan.py`). It queries `page.title:"<term>"` for each cleaned query and saves hits, discovered domains, and redirect targets to `JSON/urlscan_res.json`.
-   - Common Crawl through the CDX index (`tools/common_crawl.py`). It reads the latest index from `collinfo.json`, falling back to `CC-MAIN-2026-44-index`, then queries `*<token>*` for eligible single tokens longer than three characters, skipping tokens that contain a colon, start with a hyphen, or are numeric. It writes `JSON/commoncrawl_res.json`.
+```
 
-   Each stage merges with the JSON file from an earlier run when that file uses the same key: URL for DuckDuckGo, search term for urlscan.io, and keyword for Common Crawl.
+1. **Passive discovery.** Three unauthenticated sources feed candidate domains into the pipeline:
+* **DuckDuckGo (`crab_ill/tools/discovery/ddgs_crawl.py`):** Queries every rule category via `ddgs` (configurable pages, region, delay, backend) and saves a merged URL-to-snippet JSON cache.
+* **urlscan.io (`crab_ill/tools/discovery/url_scan.py`):** Queries the public search API with `page.title:"<term>"` and extracts hits, discovered domains, and redirect targets. Failed entries are retried on later runs instead of cached forever.
+* **Common Crawl (`crab_ill/tools/discovery/common_crawl.py`):** Queries the CDX index using rule tokens and caches results by keyword.
 
-2. **Normalization and de-duplication.** `extract_root_domain` lowercases the host, removes a leading `*.` wildcard and any port, and keeps the final two labels. It keeps three labels when the last label is `id` and the second-to-last label is one of `co`, `my`, `ac`, `or`, `go`, `web`, `sch`, `net`, `biz`, `desa`, `mil`, or `ponpes`, so `site.co.id` and `site.my.id` stay intact. Domains already present in `JSON/scan_results.json` enter a seen set and are not rescanned. New roots enter a FIFO queue with their source URL, snippet, and depth 0.
 
-3. **Concurrent passive enrichment per domain.** `scan_domain` submits four lookups to a `ThreadPoolExecutor` sized by `config.SCAN_WORKERS` (4): RDAP through rdap.org, WHOIS through python-whois, certificates through crt.sh via pycrtsh, and DNS through dnspython (A, AAAA, NS, MX, TXT, CNAME). It waits for all four and stores one report with `rdap`, `whois`, `crtsh`, and `dnsx` keys. A failed lookup becomes an `error` field instead of aborting the run.
+2. **Normalization and deduplication.** `crab_ill/domain.py` strips wildcards (`*.`), ports, and leading `www.`, and preserves two-part Indonesian ccTLDs (`.co.id`, `.my.id`, `.ac.id`, `.or.id`, `.go.id`, `.web.id`, `.sch.id`, `.net.id`, `.biz.id`, `.desa.id`, `.mil.id`, `.ponpes.id`). Domains matching `exclude_domains` or already present in the output `.jsonl` file are skipped.
+3. **Passive domain inspection.** For each queued domain:
+* **`dnsx.py` runs first** over Cloudflare DNS-over-HTTPS (`A`, `AAAA`, `NS`, `MX`, `TXT`, `CNAME`), filtering records by numeric DNS type code and producing a flat `ips` list.
+* **IP-dependent enrichment** runs only when `ips` is non-empty (cached per IP across the run to avoid redundant lookups on shared hosting/CDNs):
+* **`asn.py`:** Team Cymru IP-to-ASN lookup over DoH for IPv4, with automatic RIPEstat fallback for IPv6 or missing records.
+* **`internetdb_shodan.py`:** Free Shodan InternetDB lookup for open `ports`, `hostnames`, `cpes`, `tags`, and known `vulns`.
 
-   crt.sh SAN pivoting runs only for depth-0 seeds. Each certificate name is reduced to a root domain, duplicates are dropped, and up to `MAX_PIVOTS_PER_SEED` (10) new roots enter the queue at depth 1. The pipeline does not pivot from depth-1 domains.
 
-4. **Saving results.** Each completed report is appended to the in-memory list, and its DNS result is stored in a domain-to-DNS map. A `finally` block writes `JSON/scan_results.json` (the full report list) and `JSON/dnsx_res.json` (the DNS map) when the run finishes or is interrupted, so Ctrl+C or a network error still preserves completed work. `JSON/httpx_res.json` is rewritten after each active probe. Discovery files are written when their stage finishes.
+* **Concurrent passive lookups** run alongside IP enrichment: `passive_scan_crtsh.py` (per-call `Crtsh()` instance, newline-split SANs), `passive_scan_rdap.py` (rdap.org with retry/backoff), and `passive_scan_whois.py` (normalized JSON-safe fields).
+* **Bounded pivoting:** For depth-0 seeds only, up to `MAX_PIVOTS_PER_SEED` new root domains extracted from `crt.sh` SANs are queued at depth 1 (respecting `--limit` if set).
 
-5. **Active HTTP probing.** After the passive loop, domains whose `dnsx.active` is true, which means they have an A, AAAA, or CNAME record, are sorted and passed to `run_httpx_probes`. The prober skips domains already present in `JSON/httpx_res.json`. It tries HTTPS then HTTP, follows redirects, and records the final URL, status code, selected response headers, page title, promo keywords, tracker IDs for Google Analytics, GTM, AdSense, and Meta Pixel, a favicon mmh3 hash when the optional `mmh3` package is installed, links from `/link-alternatif`, a snippet from `/deposit`, and results from read-only checks of common paths for exposed env files, git config, application logs, phpMyAdmin or Adminer, SQL dumps, directory listings, source maps, and sitemaps. It saves after every domain.
+
+4. **Classification and scoring.** `crab_ill/classifier.py` evaluates each domain and discovery snippet against compiled regex patterns and `negative_keywords` from `search_rules.yaml`, recording `category`, `confidence` (0.0–1.0), `matched_patterns`, and `negative_hit`.
+5. **Crash-safe JSONL storage and reporting.** Each completed `ScanRecord` is appended immediately as one line to a `.jsonl` file via `crab_ill/storage.py`. `crab_ill/ui.py` renders progress (ASCII prefixes, `dots` spinner, bar, and summary table) to `stderr` via `rich`. `duckdb_report.py` reads the `.jsonl` file afterward to export flat CSVs or detect shared IP clusters.
 
 ## Tech Stack & Dependencies
 
-- Python 3.10+ (no version is pinned in `requirements.txt`; the code uses standard library features available in 3.9+).
-- Python packages, pinned in `requirements.txt`:
+* **Python 3.11+** (uses stdlib `tomllib` to load `config.toml`).
+* **Python packages** (pinned in `requirements.txt`):
+* `ddgs` — DuckDuckGo discovery
+* `duckdb` — offline SQL querying and CSV export from `.jsonl`
+* `httpx` — Cloudflare DoH, Team Cymru, and RIPEstat HTTP calls
+* `pycrtsh` — `crt.sh` certificate lookups
+* `python-whois` — WHOIS lookups
+* `PyYAML` — `search_rules.yaml` parsing
+* `requests` — urlscan.io, Common Crawl, RDAP, and Shodan InternetDB calls
+* `rich` — terminal UI, spinner, progress bar, and summary table
 
-| Package | Version | Purpose |
-|---|---|---|
-| `ddgs` | 9.16.1 | DuckDuckGo search |
-| `dnspython` | 2.8.0 | DNS record resolution |
-| `httpx` | 0.28.1 | Active HTTP probing |
-| `pycrtsh` | 0.3.17 | crt.sh certificate searches |
-| `python-whois` | 0.9.6 | WHOIS lookups |
-| `PyYAML` | 6.0.3 | `search_rules.yaml` parsing |
-| `requests` | 2.34.2 | urlscan.io, Common Crawl, and RDAP HTTP calls |
 
-- Optional `mmh3`: `tools/httpx_probe.py` imports it inside a try block. It is not in `requirements.txt`. Without it, favicon hashing is skipped and `favicon_mmh3` is `null`.
-- External binaries: none. There is no ProjectDiscovery `dnsx` binary and no Go `httpx` dependency. `tools/dnsx.py` resolves DNS with dnspython, and `tools/httpx_probe.py` uses the PyPI `httpx` HTTP library. The module names `dnsx` and `httpx` refer to these local tools, not the Go binaries.
-- API keys: none required. urlscan.io is called on its public search endpoint without authentication. crt.sh, rdap.org, Common Crawl, and DuckDuckGo are also unauthenticated. No `.env` file is needed. These services may rate-limit anonymous use; the code retries on HTTP 429 and 503 with backoff.
+* **External binaries:** None required. `dnsx.py` queries Cloudflare DoH directly (no `dnspython` or ProjectDiscovery `dnsx` binary required).
+* **API keys:** None required for the core passive flow.
 
 ## Project Structure
 
-```
+```text
 crab-ill/
-├── config.py
-├── main.py
-├── requirements.txt
-├── search_rules.yaml
-├── tools/
+├── main.py                  # Thin CLI entrypoint (loads config.toml, merges flags, runs pipeline)
+├── config.toml              # Non-secret runtime settings (paths, workers, delays, timeouts)
+├── search_rules.yaml        # Detection categories, queries, regex patterns, excludes, negatives
+├── duckdb_report.py         # Standalone DuckDB reader, CSV exporter, and shared-IP clustering
+├── requirements.txt         # Pinned Python dependencies
+├── crab_ill/
 │   ├── __init__.py
-│   ├── common_crawl.py
-│   ├── ddgs_crawl.py
-│   ├── dnsx.py
-│   ├── httpx_probe.py
-│   ├── passive_scan_crtsh.py
-│   ├── passive_scan_rdap.py
-│   ├── passive_scan_whois.py
-│   └── url_scan.py
-└── JSON/            # generated output, gitignored
+│   ├── cli.py               # getopt CLI flag parser
+│   ├── pipeline.py          # Orchestrates discovery, recon, pivoting, classification, and saving
+│   ├── models.py            # CandidateDomain, ClassificationResult, and ScanRecord dataclasses
+│   ├── domain.py            # Root-domain normalization, .id ccTLD handling, exclusions, defanging
+│   ├── classifier.py        # Compiled YAML rule matching and confidence scoring
+│   ├── storage.py           # Append-only JSONL read/write and resume helpers
+│   ├── ui.py                # Rich terminal output (stderr, ASCII prefixes, spinner, summary)
+│   └── tools/
+│       ├── discovery/
+│       │   ├── common_crawl.py
+│       │   ├── ddgs_crawl.py
+│       │   └── url_scan.py
+│       └── recon/
+│           ├── asn.py
+│           ├── dnsx.py
+│           ├── internetdb_shodan.py
+│           ├── passive_scan_crtsh.py
+│           ├── passive_scan_rdap.py
+│           └── passive_scan_whois.py
+└── output/                  # Generated JSONL, cache JSON, and CSV exports (gitignored)
+
 ```
 
 ## Installation & Setup
@@ -71,131 +101,163 @@ crab-ill/
 git clone <repository-url>
 cd crab-ill
 python -m venv .venv
+
 ```
 
-Activate the environment:
+Activate the virtual environment:
 
-```bash
+```powershell
 # Windows PowerShell
 .venv\Scripts\Activate.ps1
 
-# macOS or Linux
+```
+
+```bash
+# macOS / Linux
 source .venv/bin/activate
+
 ```
 
 Install dependencies:
 
 ```bash
 pip install -r requirements.txt
+
 ```
 
-Run from the repository root. `config.py` uses relative paths, and `RULES_FILE` defaults to `search_rules.yaml`, so starting from another directory breaks discovery.
+Run commands from the repository root so relative paths in `config.toml` (`search_rules.yaml`, `output/`) resolve properly.
 
-No environment variables are required. No API key or `.env` file is used. Settings live in `config.py` and `search_rules.yaml`.
+## Configuration
 
-Important settings:
+Runtime settings live in `config.toml` (loaded once by `main.py` and passed down explicitly). Default sections:
 
-| Setting | Default | Effect |
-|---|---|---|
-| `SCAN_WORKERS` | `4` | Threads for the four lookups of one domain |
-| `SCAN_DOMAIN_DELAY` | `2.0` | Seconds between queued domains |
-| `MAX_PIVOTS_PER_SEED` | `10` | Maximum new crt.sh roots queued per seed |
-| `DDGS_MAX_RESULTS` | `50` | DuckDuckGo results requested per query |
-| `DDGS_DELAY` | `3.0` | Seconds between DuckDuckGo queries |
-| `DDGS_PAGE` | `10` | Pages requested per query |
-| `DDGS_REGION` | `id-id` | DuckDuckGo region |
-| `DDGS_TIMELIMIT` | `w` | One-week recency filter |
-| `URLSCAN_SIZE` | `20` | urlscan.io hits requested per query |
-| `URLSCAN_DELAY` | `1.5` | Seconds between urlscan.io calls |
-| `CC_LIMIT` | `30` | CDX records returned per keyword |
-| `CC_DELAY` | `1.5` | Seconds between CDX calls |
-| `HTTPX_TIMEOUT` | `10.0` | Per-request timeout for active probes |
-| `HTTPX_DELAY` | `1.0` | Seconds between active probes |
-| `HTTPX_VERIFY_SSL` | `False` | Disables TLS verification in active probes |
-| `DNSX_TIMEOUT` | `5.0` | DNS resolver lifetime in seconds |
+```toml
+[FILES]
+RULES_FILE = "search_rules.yaml"
+OUTPUT_FILE = "output/results.jsonl"
+DDGS_OUTPUT_FILE = "output/ddgs_raw.json"
+URLSCAN_OUTPUT_FILE = "output/urlscan_raw.json"
+CC_OUTPUT_FILE = "output/commoncrawl_raw.json"
 
-Retry constants are `RDAP_RETRIES=3`, `CRTSH_RETRIES=5`, and `CRTSH_RETRY_DELAY=10`. Other constants cover HTTP timeouts, DNS resolvers, headers, and output paths.
+[SCAN]
+WORKERS = 3
+DOMAIN_DELAY = 1.0
+MAX_PIVOTS_PER_SEED = 5
+TIMEOUT = 15
 
-### Output paths
+[DDGS]
+MAX_RESULTS = 20
+MAX_PAGES = 10
+DELAY = 2.0
+REGION = "id-id"
+SAFESEARCH = "off"
+BACKEND = "auto"
 
-`config.py` sets `JSON_DIR` to `JSON`. The pipeline writes these files:
+[URLSCAN]
+API_URL = "[https://urlscan.io/api/v1/search/](https://urlscan.io/api/v1/search/)"
+SIZE = 20
+DELAY = 1.5
 
-| File | Contents |
-|---|---|
-| `JSON/ddgs_res.json` | URL-to-snippet map from DuckDuckGo |
-| `JSON/urlscan_res.json` | urlscan.io query results and discovered domains |
-| `JSON/commoncrawl_res.json` | CDX records and domains per keyword |
-| `JSON/scan_results.json` | Master list of per-domain reports |
-| `JSON/dnsx_res.json` | Domain-to-DNS-result map |
-| `JSON/httpx_res.json` | Active probe results per domain |
-
-`config.py` also declares `EXPORT_DIR` (`result`), `SCREENSHOTS_DIR` (`screenshots`), `JSON/dossier_report.json`, and `JSON/dossier_ai_enriched.json`. The current `main.py` flow does not write those paths.
+```
 
 ## Usage
 
-Run from the repository root:
+### CLI Flags
+
+| Short | Long | Default | Description |
+| --- | --- | --- | --- |
+| `-p` | `--passive-scan` | Active | Run the passive discovery and inspection pipeline |
+| `-n` | `--number-page N` | From `config.toml` (`10`) | Max DuckDuckGo result pages per query |
+| `-l` | `--limit N` | Unlimited | Stop after scanning `N` domains (useful for quick tests) |
+| `-r` | `--rules PATH` | `search_rules.yaml` | Override the YAML rules file path |
+| `-c` | `--config PATH` | `config.toml` | Override the TOML config file path |
+| `-o` | `--output PATH` | `output/results.jsonl` | Override the output JSONL file path |
+| `-v` | `--verbose` | Off | Show per-query and per-domain error details |
+| `-h` | `--help` | — | Print usage and exit |
+
+### Quick Smoke Test
+
+Run a small test first using a minimal rules file (1 query, 1 page, 3 domains):
 
 ```bash
-python main.py
+python main.py -p -n 1 -l 3 -r test_rules.yaml -o output/test.jsonl -v
+
 ```
 
-The run prints discovery counts, then one line per queued domain with its depth and any crt.sh pivots. After the passive loop it probes active domains and prints HTTPX progress. Raw output lands in `JSON/`.
+Full run using `config.toml` defaults:
+
+```bash
+python main.py -p
+
+```
 
 ### Customizing `search_rules.yaml`
 
-The file has four top-level categories: `judol`, `pornografi`, `pinjol_ilegal`, and `phishing_scam`. Each category can define:
-
-- `queries`: search strings. DuckDuckGo uses them directly. urlscan.io uses them as `page.title` terms. Common Crawl splits them into single-token wildcards.
-- `patterns`: case-insensitive regular expressions matched against the result title, URL, and snippet. A result must match at least one pattern when the category defines any. Only DuckDuckGo applies these.
-- `exclude_domains`: skip a domain and its subdomains. All three discovery stages use the union of these lists across categories.
-- `negative_keywords`: skip a result when any phrase appears in the title, URL, or snippet. Matching is case-insensitive and substring-based. Only DuckDuckGo applies these.
-
-Example:
+Categories define `queries`, `patterns` (regex), `exclude_domains`, and `negative_keywords`:
 
 ```yaml
 pinjol_ilegal:
   queries:
-    - "Pinjol Online Tanpa Bi Checking"
+    - "Pinjol Tidak Terdaftar OJK Langsung Cair"
   patterns:
-    - '(pinjol|pinjaman\s*online)\s*(ilegal|tanpa\s*bi\s*checking)'
+    - '(pinjol|pinjaman\s*online)\s*(ilegal|tanpa\s*ktp|tanpa\s*ojk|langsung\s*cair)'
   exclude_domains:
     - "ojk.go.id"
     - "kompas.com"
   negative_keywords:
+    - "satgas pasti"
     - "edukasi"
     - "kasus"
+
 ```
 
-Patterns are regular expressions, so escape literal characters as needed. YAML single-quoted strings preserve backslashes.
+## Inspecting Results with DuckDB
 
-### Output files and resume behavior
+Export a flat CSV and print shared-IP clusters directly from your JSONL output:
 
-Output files live in `JSON/`, relative to the working directory. `.gitignore` excludes `*.json` and `JSON/`, so raw results stay out of version control.
+```bash
+python duckdb_report.py output/results.jsonl output/summary.csv
 
-Repeat runs behave like this:
+```
 
-- `JSON/scan_results.json` is the resume source for scanning. Its domains are added to the seen set before the queue is built, so the pipeline does not rescan them.
-- `JSON/ddgs_res.json` merges by URL. DuckDuckGo reruns its queries, but already-seen URLs are not added again.
-- `JSON/urlscan_res.json` and `JSON/commoncrawl_res.json` cache by search term and keyword. Entries already present are not re-queried.
-- `JSON/httpx_res.json` caches by domain. Already-probed domains are skipped.
-- `JSON/dnsx_res.json` is loaded, updated with current results, and rewritten at exit. It preserves prior entries, but it is not what skips domains; `scan_results.json` is.
+Or query the `.jsonl` file directly:
 
-To force a fresh scan of every discovered domain, delete `JSON/scan_results.json`. You can also clear the other cache files to re-query third-party services.
+```bash
+duckdb -c "
+SELECT
+    domain,
+    classification.category AS category,
+    classification.confidence AS confidence,
+    dnsx.active AS active,
+    dnsx.ips AS ips
+FROM read_json_auto('output/results.jsonl');
+"
+
+```
+
+Find domains sharing the same IP address:
+
+```bash
+duckdb -c "
+SELECT ip, COUNT(*) AS domain_count, list(domain) AS domains
+FROM read_json_auto('output/results.jsonl'), UNNEST(dnsx.ips) AS t(ip)
+GROUP BY ip
+HAVING COUNT(*) > 1
+ORDER BY domain_count DESC;
+"
+
+```
 
 ## Notes & Disclaimer
 
-Use this tool only for authorized research, threat monitoring, and defensive analysis. Do not probe systems you do not have permission to test, and follow applicable law plus each service's terms.
+Use this tool strictly for authorized research, threat monitoring, and defensive analysis. Follow applicable laws and each upstream service's terms of use.
 
-Discovery sends queries and domains to third parties, including DuckDuckGo, urlscan.io, Common Crawl, crt.sh, rdap.org, and public DNS resolvers. Treat all returned data as untrusted and validate anything before acting on it.
+All enrichment is passive (no direct HTTP requests to target domains), though queries are sent to third-party public services (`ddgs`, `urlscan.io`, Common Crawl, Cloudflare DoH, Team Cymru, RIPEstat, Shodan InternetDB, `crt.sh`, and `[invalid URL]`). Treat all retrieved data as untrusted.
 
-Active probing sends read-only HTTP GET requests to domains that DNS resolution reports as active. It inspects public pages and common paths. It does not authenticate, exploit, or modify anything.
-
-`HTTPX_VERIFY_SSL` defaults to `False`, so active probes do not validate TLS certificates. Keep that setting only when the tradeoff is acceptable, and enable verification for runs where certificate validation matters.
-
-The passive loop is serial across domains; `SCAN_DOMAIN_DELAY` pauses between them. `SCAN_WORKERS` parallelizes only the four lookups for a single domain. If you see rate-limit messages or HTTP 429/503 responses, increase `DDGS_DELAY`, `URLSCAN_DELAY`, `CC_DELAY`, `SCAN_DOMAIN_DELAY`, or `HTTPX_DELAY`, or lower `RDAP_RETRIES` and `CRTSH_RETRIES` if a service is struggling.
-
-Keep `.env` files and raw scan output out of git. `.gitignore` already ignores `.env`, `*.json`, and `JSON/`. Do not commit `JSON/scan_results.json`, `JSON/httpx_res.json`, or other raw reports. If a real secret appears in output, rotate it immediately.
+Keep `.env` files and raw scan outputs out of version control (`output/`, `*.json`, and `*.jsonl` should remain in `.gitignore`). Active HTTP probing is intentionally excluded from `crab-ill`.
 
 ## License
 
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License — see the [LICENSE](https://www.google.com/search?q=LICENSE) file for details.
+
+```
